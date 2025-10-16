@@ -19,6 +19,8 @@ EXT_MAP = {
 IGNORED_SUFFIXES = {".crdownload", ".part", ".tmp"}  # avoid active/incomplete downloads
 
 # --- 2) Helpers ---
+
+## Guess category based on extension
 def guess_category(path: Path) -> str:
     ext = path.suffix.lower()
     if not ext:
@@ -28,12 +30,14 @@ def guess_category(path: Path) -> str:
             return cat
     return "other"
 
+## Prevents moving files that are too new (e.g. still downloading)
 def is_old_enough(path: Path, min_age_minutes: int) -> bool:
     if min_age_minutes <= 0:
         return True
     age_seconds = time.time() - path.stat().st_mtime
     return age_seconds >= (min_age_minutes * 60)
 
+## Handles name collisions by appending (1), (2), ... etc.
 def safe_destination(base: Path, file_name: str) -> Path:
     """Generate a non-colliding path by appending (1), (2), ... if needed."""
     candidate = base / file_name
@@ -48,6 +52,7 @@ def safe_destination(base: Path, file_name: str) -> Path:
             return updated
         i += 1
 
+## Move file, creating target dir if needed
 def move_file(src: Path, dst_dir: Path, dry_run: bool) -> Path:
     dst_dir.mkdir(parents=True, exist_ok=True)
     dest = safe_destination(dst_dir, src.name)
@@ -77,12 +82,13 @@ def sort_downloads(
             continue
         # prevent moving files already in target structure
         # (if out_root is inside downloads, skip files already there)
-        try:
-            p.relative_to(out_root)
-            # Already in a destination subfolder
+                # Skip files that are already inside a destination category folder
+        # (e.g., Downloads/Images, Downloads/Documents, etc.)
+        destination_dirs = { (out_root / cat.capitalize()).resolve() for cat in EXT_MAP.keys() } | { (out_root / "Other").resolve() }
+        parent_resolved = p.parent.resolve()
+        if parent_resolved in destination_dirs:
             continue
-        except ValueError:
-            pass
+
 
         category = guess_category(p)
         dst_dir = out_root / category.capitalize()
