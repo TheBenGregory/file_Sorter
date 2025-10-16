@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+from pathlib import Path
+import shutil
+import time
+import argparse
+import logging
+import sys
+
+# --- 1) Extension map: customize freely ---
+EXT_MAP = {
+    "documents": {".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".rtf", ".csv", ".md"},
+    "images":    {".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".heic"},
+    "videos":    {".mp4", ".mov", ".mkv", ".avi"},
+    "audio":     {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg"},
+    "archives":  {".zip", ".rar", ".7z", ".tar", ".gz", ".bz2"},
+    "installers":{".exe", ".msi", ".dmg", ".pkg"},
+}
+
+IGNORED_SUFFIXES = {".crdownload", ".part", ".tmp"}  # avoid active/incomplete downloads
+
+# --- 2) Helpers ---
+def guess_category(path: Path) -> str:
+    ext = path.suffix.lower()
+    if not ext:
+        return "other"
+    for cat, exts in EXT_MAP.items():
+        if ext in exts:
+            return cat
+    return "other"
+
+def is_old_enough(path: Path, min_age_minutes: int) -> bool:
+    if min_age_minutes <= 0:
+        return True
+    age_seconds = time.time() - path.stat().st_mtime
+    return age_seconds >= (min_age_minutes * 60)
+
+def safe_destination(base: Path, file_name: str) -> Path:
+    """Generate a non-colliding path by appending (1), (2), ... if needed."""
+    candidate = base / file_name
+    if not candidate.exists():
+        return candidate
+    stem = Path(file_name).stem
+    suffix = Path(file_name).suffix
+    i = 1
+    while True:
+        updated = base / f"{stem} ({i}){suffix}"
+        if not updated.exists():
+            return updated
+        i += 1
+
+def move_file(src: Path, dst_dir: Path, dry_run: bool) -> Path:
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    dest = safe_destination(dst_dir, src.name)
+    if dry_run:
+        logging.info("[DRY] Would move: %s -> %s", src, dest)
+        return dest
+    return Path(shutil.move(str(src), str(dest)))
+
+# --- 3) Core routine ---
+def sort_downloads(
+    downloads_dir: Path,
+    out_root: Path,
+    min_age_minutes: int = 2,
+    dry_run: bool = False,
+    recurse: bool = False,
+):
+    pattern = "**/*" if recurse else "*"
+    moved = 0
+    for p in downloads_dir.glob(pattern):
+        if not p.is_file():
+            continue
+        # skip temp/partial
+        if p.suffix.lower() in IGNORED_SUFFIXES:
+            continue
+        # ensure old enough
+        if not is_old_enough(p, min_age_minutes):
+            continue
+        # prevent moving files already in target structure
+        # (if out_root is inside downloads, skip files already there)
+        try:
+            p.relative_to(out_root)
+            # Already in a destination subfolder
+            continue
+        except ValueError:
+            pass
+
+        category = guess_category(p)
+        dst_dir = out_root / category.capitalize()
+        dest = move_file(p, dst_dir, dry_run)
+        logging.info("Moved: %s -> %s", p, dest)
+        moved += 1
+    return moved
+
+# --- 4) CLI ---
+def build_parser():
+    parser = argparse.ArgumentParser(
+        description="Sort your Downloads by filetype into tidy folders."
+    )
+    parser.add_argument("--downloads", type=Path, default=Path.home() / "Downloads",
+                        help="Path to the Downloads folder (default: ~/Downloads)")
+    parser.add_argument("--out", type=Path, default=Path.home() / "Downloads",
+                        help="Root for output folders (default: same as --downloads)")
+    parser.add_argument("--age-minutes", type=int, default=2,
+                        help="Only move files older than this many minutes (default: 2)")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="Print what would happen without moving files")
+    parser.add_argument("--recurse", action="store_true",
+                        help="Also sort files in subfolders of Downloads")
+    parser.add_argument("--log-file", type=Path, default=None,
+                        help="Optional path to write a log file")
+    return parser
+
+def setup_logging(log_file: Path | None):
+    handlers = [logging.StreamHandler(sys.stdout)]
+    if log_file:
+        handlers.append(logging.FileHandler(log_file, encoding="utf-8"))
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s | %(levelname)s | %(message)s",
+        handlers=handlers,
+    )
+
+def main():
+    args = build_parser().parse_args()
+    setup_logging(args.log_file)
+
+    moved = sort_downloads(
+        downloads_dir=args.downloads,
+        out_root=args.out,
+        min_age_minutes=args.age_minutes,
+        dry_run=args.dry_run,
+        recurse=args.recurse,
+    )
+    logging.info("Done. Files moved: %s%s",
+                 moved, " (dry run)" if args.dry_run else "")
+
+if __name__ == "__main__":
+    main()
